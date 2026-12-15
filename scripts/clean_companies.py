@@ -105,6 +105,12 @@ def main(path: str) -> None:
     clean["also_listed_in"] = [
         " | ".join(x for x in g.split(" | ") if x != own) for g, own in zip(groups, clean["pincode_group"])
     ]
+    # One row per company: keep an exact-pincode row over a range row, else the first sheet's row.
+    # The other groups stay visible in `also_listed_in`.
+    clean["_order"] = range(len(clean))
+    clean = (clean.sort_values(["exact_pincode", "_order"], ascending=[False, True])
+             .drop_duplicates("company_name").drop(columns="_order"))
+    dups["kept"] = dups.index.isin(clean.index)
     clean = clean.sort_values(["pincode_from", "company_name"]).reset_index(drop=True)
     clean.insert(0, "id", range(1, len(clean) + 1))
     cols = ["id", "company_name", "entity_type", "pincode_from", "pincode_to", "pincode_group",
