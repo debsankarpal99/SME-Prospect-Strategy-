@@ -55,6 +55,16 @@ def clean_name(raw: str) -> str:
     return s.strip()
 
 
+# Entries that are not prospects (chambers, hospital, foundation); removed on request.
+EXCLUDE = {
+    "THE BENGAL CHAMBER OF COMMERCE AND INDUSTRY",
+    "BHARAT CHAMBER OF COMMERCE",
+    "PARK HOSPITALS",
+    "THE GANGES MANUFACTURING COMPANY",
+    "DESUN HEALTH CITY FOUNDATION",
+}
+
+
 def entity_type(name: str) -> str:
     if name.endswith("PRIVATE LIMITED"):
         return "Private Limited"
@@ -83,6 +93,9 @@ def main(path: str) -> None:
             })
     all_rows = pd.DataFrame(rows)
     all_rows["entity_type"] = all_rows["company_name"].map(entity_type)
+    excluded = all_rows["company_name"].isin(EXCLUDE)
+    print(f"excluded {excluded.sum()} non-company entries")
+    all_rows = all_rows[~excluded]
 
     dup_mask = all_rows.duplicated("company_name", keep=False)
     dups = all_rows[dup_mask].sort_values(["company_name", "pincode_from"])
