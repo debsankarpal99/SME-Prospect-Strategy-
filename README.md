@@ -44,6 +44,6 @@ B2B rows with the same company name and the same mobile number were merged, keep
 ### Rebuild
 
 ```bash
-soffice --headless --convert-to xlsx --outdir /tmp data/raw/Pincode_Company.ods
-python3 scripts/clean_companies.py /tmp/Pincode_Company.xlsx data/raw/West_Bengal_B2B_File.xlsx
+python3 scripts/clean_companies.py            # reads data/raw/*, writes data/processed/*
+python3 scripts/add_lookups.py < batch.csv    # record a batch of online lookups, then rebuild
 ```

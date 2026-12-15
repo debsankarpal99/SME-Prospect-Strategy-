@@ -86,8 +86,23 @@ def entity_type(name: str) -> str:
     return "Other"
 
 
+def read_workbook(path: str) -> dict[str, pd.DataFrame]:
+    """Read every sheet; .ods files are converted with LibreOffice when odfpy is missing."""
+    if path.endswith(".ods"):
+        try:
+            import odf  # noqa: F401
+        except ImportError:
+            import subprocess
+            import tempfile
+            out = tempfile.mkdtemp()
+            subprocess.run(["soffice", "--headless", "--convert-to", "xlsx", "--outdir", out, path],
+                           check=True, capture_output=True)
+            path = str(Path(out) / (Path(path).stem + ".xlsx"))
+    return pd.read_excel(path, sheet_name=None, header=None, dtype=str)
+
+
 def build_acumen(path: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    sheets = pd.read_excel(path, sheet_name=None, header=None, dtype=str)
+    sheets = read_workbook(path)
     rows = []
     for sheet, df in sheets.items():
         pin_from, pin_to, label = parse_sheet_name(sheet)
