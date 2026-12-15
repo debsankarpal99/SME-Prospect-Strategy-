@@ -13,6 +13,7 @@ Prospect list of West Bengal companies. Two sources, merged into one table:
 | `data/raw/West_Bengal_B2B_File.xlsx` | B2B directory as received |
 | `data/processed/companies_clean.xlsx` | Cleaned, merged list: sheets **Companies**, **Pincode Summary**, **Duplicates Review** |
 | `data/processed/companies_clean.csv` | Same Companies table as CSV |
+| `data/enrichment/web_lookup.csv` | Results of online lookups, one row per company, with source link and date. Merged into the processed files on rebuild |
 | `scripts/clean_companies.py` | Script that builds the processed files from both raw files |
 
 ### Columns (Companies)
@@ -32,7 +33,10 @@ Prospect list of West Bengal companies. Two sources, merged into one table:
   - `Pending – no contact details yet`: Acumen rows, to be filled
   - `Format OK – not yet verified online`: phone/email/pincode formats look right
   - `Format issues – check`: something looks wrong; see the notes
-  - later phases add `Verified – registry`, `Verified – web`, `Not found online`
+  - `Verified – web`: CIN and registered address found online (see `lookup_source`)
+  - `Partly verified – web`: only some details found
+  - `Not found online`: searched, nothing reliable found; fields left blank
+- `cin`, `registered_address`, `registered_pincode`, `incorporation_date`, `company_status`, `lookup_source`, `lookup_checked_on`, `lookup_notes`: from `data/enrichment/web_lookup.csv`. Sources are company-data sites that republish MCA records (Zauba, Tofler, etc.), not MCA itself
 - `verification_notes`: what the checks found (invalid mobile, landline in the mobile column, broken email, marketplace link instead of own website, pincode outside West Bengal or not matching the city, missing fields)
 
 B2B rows with the same company name and the same mobile number were merged, keeping the most complete row; they are listed in **Duplicates Review**.

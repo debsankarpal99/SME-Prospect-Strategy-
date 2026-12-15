@@ -23,6 +23,9 @@ from openpyxl.worksheet.datavalidation import DataValidation
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "data" / "processed"
+LOOKUP_FILE = ROOT / "data" / "enrichment" / "web_lookup.csv"
+LOOKUP_COLS = ["cin", "registered_address", "registered_pincode", "incorporation_date", "company_status",
+               "lookup_source", "lookup_checked_on", "lookup_notes"]
 
 
 def to_pin(part: str) -> int:
@@ -279,7 +282,35 @@ def check_row(r) -> tuple[str, str]:
 
 COLS = ["id", "company_name", "data_source", "entity_type", "pincode_from", "pincode_to", "pincode_group",
         "exact_pincode", *CONTACT_COLS, "matches_acumen_id", "also_listed_in", "original_name",
-        "pin_raw", "source_sheet", "verification_status", "verification_notes"]
+        "pin_raw", "source_sheet", *LOOKUP_COLS, "verification_status", "verification_notes"]
+
+
+def apply_lookups(clean: pd.DataFrame) -> pd.DataFrame:
+    """Merge web lookup results (one row per company id) and update the verification status."""
+    if not LOOKUP_FILE.exists():
+        return clean
+    w = pd.read_csv(LOOKUP_FILE, dtype=str).rename(columns={
+        "source_url": "lookup_source", "checked_on": "lookup_checked_on", "notes": "lookup_notes"})
+    w["id"] = w["id"].astype(int)
+    names = clean.set_index("id")["company_name"]
+    wrong = w[w["company_name"] != w["id"].map(names)]
+    if len(wrong):
+        raise SystemExit(f"web_lookup.csv ids no longer match company names:\n{wrong[['id', 'company_name']]}")
+    w = w.drop_duplicates("id", keep="last").set_index("id")
+    clean = clean.set_index("id")
+    for c in LOOKUP_COLS:
+        clean[c] = w[c].reindex(clean.index)
+    status = w["lookup_status"].reindex(clean.index)
+    clean.loc[status == "Found", "verification_status"] = "Verified – web"
+    clean.loc[status == "Partial", "verification_status"] = "Partly verified – web"
+    clean.loc[status == "Not found", "verification_status"] = "Not found online"
+    # Does the registered pincode fall in the pincode group we already had?
+    reg = pd.to_numeric(clean["registered_pincode"], errors="coerce")
+    outside = reg.notna() & clean["pincode_from"].notna() & ~reg.between(clean["pincode_from"], clean["pincode_to"])
+    clean.loc[outside, "verification_notes"] = (clean.loc[outside, "verification_notes"].fillna("")
+                                                + "; registered pincode is outside the listed pincode group").str.lstrip("; ")
+    print(f"web lookups applied: {status.value_counts().to_dict()}; registered pincode outside group: {outside.sum()}")
+    return clean.reset_index()
 
 
 def autosize(ws) -> None:
@@ -300,6 +331,7 @@ def main(acumen_path: str, b2b_path: str) -> None:
     clean = pd.concat([acumen, b2b], ignore_index=True).reindex(columns=COLS)
     checked = clean.apply(check_row, axis=1, result_type="expand")
     clean["verification_status"], clean["verification_notes"] = checked[0], checked[1]
+    clean = apply_lookups(clean).reindex(columns=COLS)
     dups = pd.concat([acumen_dups, b2b_dups], ignore_index=True)
     dups = dups[[c for c in ["data_source", *COLS, "kept", "reason"] if c in dups.columns]]
 
