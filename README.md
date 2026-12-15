@@ -28,6 +28,13 @@ Prospect list of West Bengal companies. Two sources, merged into one table:
 - `also_listed_in`: other pincode groups where the same company was also listed. Duplicates are merged into one row, kept at the exact pincode where there is one, otherwise at the first sheet it appears in. **Duplicates Review** shows which row was kept
 - `original_name`, `pin_raw`, `source_sheet`: as in the raw files, for traceability (`source_sheet` gives the B2B file's S.no)
 
+- `verification_status`: where each row stands in verification
+  - `Pending – no contact details yet`: Acumen rows, to be filled
+  - `Format OK – not yet verified online`: phone/email/pincode formats look right
+  - `Format issues – check`: something looks wrong; see the notes
+  - later phases add `Verified – registry`, `Verified – web`, `Not found online`
+- `verification_notes`: what the checks found (invalid mobile, landline in the mobile column, broken email, marketplace link instead of own website, pincode outside West Bengal or not matching the city, missing fields)
+
 B2B rows with the same company name and the same mobile number were merged, keeping the most complete row; they are listed in **Duplicates Review**.
 
 ### Rebuild

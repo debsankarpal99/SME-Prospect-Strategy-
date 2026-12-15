@@ -57,7 +57,7 @@ SUFFIXES = [  # (pattern, standard form), applied to the upper-cased name
 def clean_name(raw: str) -> str:
     s = re.sub(r"\s+", " ", str(raw)).strip().upper()
     s = re.sub(r"\.(?=[A-Z])", ". ", s)  # "PVT.LTD." -> "PVT. LTD."
-    s = re.sub(r"\s+", " ", s).rstrip(" .,")
+    s = re.sub(r"\s+", " ", s).rstrip(" .,?")
     for pat, rep in SUFFIXES:
         s = re.sub(pat, rep, s)
     return s.strip()
@@ -143,12 +143,32 @@ def clean_phones(v, mobile: bool):
         digits = re.sub(r"\D", "", part)
         if not digits:
             continue
-        if mobile and len(digits) == 12 and digits.startswith("91"):
-            digits = digits[2:]
-        elif mobile and len(digits) == 11 and digits.startswith("0"):
-            digits = digits[1:]
-        if digits not in out:
-            out.append(digits)
+        # Several "91XXXXXXXXXX" numbers run together with no separator.
+        if mobile and len(digits) > 12 and len(digits) % 12 == 0 and all(
+                digits[i:i + 2] == "91" for i in range(0, len(digits), 12)):
+            chunks = [digits[i:i + 12] for i in range(0, len(digits), 12)]
+        else:
+            chunks = [digits]
+        for d in chunks:
+            if mobile and len(d) == 12 and d.startswith("91"):
+                d = d[2:]
+            elif mobile and len(d) == 11 and d.startswith("0"):
+                d = d[1:]
+            if d not in out:
+                out.append(d)
+    return ", ".join(out) or None
+
+
+def clean_emails(v):
+    """Lower-case, split on commas/semicolons/slashes/spaces, drop fragments without an @."""
+    if not isinstance(v, str):
+        return None
+    v = re.sub(r"\s+@\s*|@\s+", "@", v.lower())
+    parts = [p.strip(" ?.") for p in re.split(r"[\s,;/]+", v)]
+    out = []
+    for p in parts:
+        if "@" in p and p not in out:
+            out.append(p)
     return ", ".join(out) or None
 
 
@@ -186,7 +206,7 @@ def build_b2b(path: str, acumen: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
     b["state"] = b["state"].str.title()
     b["landline"] = raw["Landline"].map(lambda v: clean_phones(v, mobile=False))
     b["mobile"] = raw["Mobile"].map(lambda v: clean_phones(v, mobile=True))
-    b["email"] = b["email"].str.lower()
+    b["email"] = b["email"].map(clean_emails)
     pins = [clean_pin(p, a) for p, a in zip(raw["Pin"], raw["Add."])]
     b["pincode_from"] = b["pincode_to"] = pd.array(pins, dtype="Int64")
     b["pincode_group"] = b["pincode_from"].astype("string")
@@ -216,9 +236,50 @@ def build_b2b(path: str, acumen: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFra
     return b, dups
 
 
+
+MARKETPLACES = ("amazon.", "flipkart.", "myntra.", "indiamart.", "shopclues.", "justdial.", "tradeindia.",
+                "exportersindia.", "facebook.", "snapdeal.", "meesho.", "sulekha.")
+EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(\.[\w-]+)+")
+# West Bengal pincodes are 700000-743999 (postal circle 70-74).
+WB_PIN = range(700000, 744000)
+
+
+def check_row(r) -> tuple[str, str]:
+    """Offline format checks. Returns (verification_status, verification_notes)."""
+    if r["data_source"] == "Acumen" and pd.isna(r["mobile"]) and pd.isna(r["email"]):
+        return "Pending – no contact details yet", ""
+    notes = []
+    if isinstance(r["mobile"], str):
+        nums = r["mobile"].split(", ")
+        bad = [n for n in nums if not re.fullmatch(r"[6-9]\d{9}", n)]
+        if bad:
+            kind = "landline number in mobile column" if all(n.startswith("33") for n in bad) else "invalid mobile"
+            notes.append(f"{kind}: {', '.join(bad)}")
+    else:
+        notes.append("no mobile")
+    if isinstance(r["email"], str):
+        bad = [e for e in re.split(r"\s*[,;]\s*", r["email"]) if e and not EMAIL_RE.fullmatch(e)]
+        if bad:
+            notes.append(f"invalid email: {', '.join(bad)}")
+    else:
+        notes.append("no email")
+    if isinstance(r["website"], str) and any(m in r["website"].lower() for m in MARKETPLACES):
+        notes.append("website is a marketplace/listing link, not the company's own site")
+    pin = r["pincode_from"]
+    if pd.notna(pin):
+        if int(pin) not in WB_PIN:
+            notes.append(f"pincode {int(pin)} is outside West Bengal")
+        elif r["city"] == "Kolkata" and not str(int(pin)).startswith(("700", "711", "743")):
+            notes.append(f"pincode {int(pin)} does not match city Kolkata")
+    else:
+        notes.append("no pincode")
+    serious = [n for n in notes if not n.startswith(("no ", "website"))]
+    status = "Format issues – check" if serious else "Format OK – not yet verified online"
+    return status, "; ".join(notes)
+
 COLS = ["id", "company_name", "data_source", "entity_type", "pincode_from", "pincode_to", "pincode_group",
         "exact_pincode", *CONTACT_COLS, "matches_acumen_id", "also_listed_in", "original_name",
-        "pin_raw", "source_sheet"]
+        "pin_raw", "source_sheet", "verification_status", "verification_notes"]
 
 
 def autosize(ws) -> None:
@@ -237,6 +298,8 @@ def main(acumen_path: str, b2b_path: str) -> None:
     b2b.insert(0, "id", range(len(acumen) + 1, len(acumen) + len(b2b) + 1))
 
     clean = pd.concat([acumen, b2b], ignore_index=True).reindex(columns=COLS)
+    checked = clean.apply(check_row, axis=1, result_type="expand")
+    clean["verification_status"], clean["verification_notes"] = checked[0], checked[1]
     dups = pd.concat([acumen_dups, b2b_dups], ignore_index=True)
     dups = dups[[c for c in ["data_source", *COLS, "kept", "reason"] if c in dups.columns]]
 
@@ -263,6 +326,7 @@ def main(acumen_path: str, b2b_path: str) -> None:
 
     print(f"total: {len(clean)} rows")
     print(clean.groupby(["data_source", "entity_type"]).size().to_string())
+    print(clean.groupby(["data_source", "verification_status"]).size().to_string())
 
 
 if __name__ == "__main__":
