@@ -4,13 +4,16 @@ Each sheet name is a Kolkata pincode or range. Short forms such as "13-15" mean
 700013-700015 (every pincode starts with 7000..). Companies in a range sheet are
 tagged with the full range, since the sheet does not say which exact pincode.
 
-All companies in this workbook are tagged data_source = "Acumen". The Excel
-file has a drop-down on that column (Acumen / Unverified) for companies added
-later from other sources.
+Companies from that workbook are tagged data_source = "Acumen"; their contact
+columns stay blank, to be filled in later. Companies from
+data/raw/West_Bengal_B2B_File.xlsx are added as "Unverified", with all their
+columns kept. The Excel output has a drop-down on data_source
+(Acumen / Unverified).
 
-Usage: python3 scripts/clean_companies.py <input.xlsx or .ods>
+Usage: python3 scripts/clean_companies.py [acumen.xlsx|.ods] [b2b.xlsx]
 (.ods needs odfpy; or convert first: soffice --headless --convert-to xlsx file.ods)
 """
+import html
 import re
 import sys
 from pathlib import Path
@@ -80,7 +83,7 @@ def entity_type(name: str) -> str:
     return "Other"
 
 
-def main(path: str) -> None:
+def build_acumen(path: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     sheets = pd.read_excel(path, sheet_name=None, header=None, dtype=str)
     rows = []
     for sheet, df in sheets.items():
@@ -99,11 +102,10 @@ def main(path: str) -> None:
     all_rows = pd.DataFrame(rows)
     all_rows["entity_type"] = all_rows["company_name"].map(entity_type)
     excluded = all_rows["company_name"].isin(EXCLUDE)
-    print(f"excluded {excluded.sum()} non-company entries")
+    print(f"Acumen: excluded {excluded.sum()} non-company entries")
     all_rows = all_rows[~excluded]
 
-    dup_mask = all_rows.duplicated("company_name", keep=False)
-    dups = all_rows[dup_mask].sort_values(["company_name", "pincode_from"])
+    dups = all_rows[all_rows.duplicated("company_name", keep=False)].sort_values(["company_name", "pincode_from"])
 
     clean = all_rows.drop_duplicates(["company_name", "pincode_group"]).copy()
     groups = clean.groupby("company_name")["pincode_group"].transform(lambda g: " | ".join(g))
@@ -116,14 +118,130 @@ def main(path: str) -> None:
     clean = (clean.sort_values(["exact_pincode", "_order"], ascending=[False, True])
              .drop_duplicates("company_name").drop(columns="_order"))
     dups["kept"] = dups.index.isin(clean.index)
+    dups.insert(0, "data_source", "Acumen")
+    dups["reason"] = "Same company name in more than one pincode sheet"
     clean = clean.sort_values(["pincode_from", "company_name"]).reset_index(drop=True)
-    clean.insert(0, "id", range(1, len(clean) + 1))
     clean["data_source"] = "Acumen"
-    cols = ["id", "company_name", "data_source", "entity_type", "pincode_from", "pincode_to", "pincode_group",
-            "exact_pincode", "also_listed_in", "original_name", "source_sheet"]
-    clean = clean[cols]
+    print(f"Acumen: {len(all_rows)} rows -> {len(clean)} companies")
+    return clean, dups
 
-    summary = (clean.groupby(["pincode_group", "pincode_from", "pincode_to"], sort=False)
+
+def tidy(v):
+    if not isinstance(v, str):
+        return v
+    v = html.unescape(v).replace("\\n", " ")  # HTML codes such as &rsquo;, literal "\n" text
+    v = re.sub(r"\s+", " ", v).strip()
+    return v or None
+
+
+def clean_phones(v, mobile: bool):
+    """Normalise each number: digits only, India code / trunk 0 dropped for mobiles. Joined with ', '."""
+    if not isinstance(v, str):
+        return None
+    out = []
+    for part in re.split(r"[/,;]", v):
+        digits = re.sub(r"\D", "", part)
+        if not digits:
+            continue
+        if mobile and len(digits) == 12 and digits.startswith("91"):
+            digits = digits[2:]
+        elif mobile and len(digits) == 11 and digits.startswith("0"):
+            digits = digits[1:]
+        if digits not in out:
+            out.append(digits)
+    return ", ".join(out) or None
+
+
+def clean_pin(pin, address):
+    """6-digit pincode from the Pin column, else from the address; None if neither has one."""
+    for text in (pin, address):
+        if isinstance(text, str):
+            m = re.search(r"(?<!\d)([1-9]\d{2})\s?(\d{3})(?!\d)", text)
+            if m:
+                return int(m.group(1) + m.group(2))
+    return None
+
+
+B2B_COLUMNS = {  # raw header -> output column
+    "Person Name": "contact_person", "Add.": "address", "City": "city", "State": "state",
+    "Landline": "landline", "Mobile": "mobile", "Email": "email", "Website": "website",
+    "Business Details": "business_details",
+}
+CONTACT_COLS = list(B2B_COLUMNS.values())
+
+
+def build_b2b(path: str, acumen: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    raw = pd.read_excel(path, dtype=str)
+    raw.columns = raw.columns.str.strip()
+    raw = raw.map(tidy)
+    raw = raw[raw["Company Name"].notna()]
+
+    b = pd.DataFrame({
+        "company_name": raw["Company Name"].map(clean_name),
+        "original_name": raw["Company Name"],
+        **{new: raw[old] for old, new in B2B_COLUMNS.items()},
+        "pin_raw": raw["Pin"],
+        "source_sheet": Path(path).stem + " row " + raw["S.no"],
+    })
+    b["state"] = b["state"].str.title()
+    b["landline"] = raw["Landline"].map(lambda v: clean_phones(v, mobile=False))
+    b["mobile"] = raw["Mobile"].map(lambda v: clean_phones(v, mobile=True))
+    b["email"] = b["email"].str.lower()
+    pins = [clean_pin(p, a) for p, a in zip(raw["Pin"], raw["Add."])]
+    b["pincode_from"] = b["pincode_to"] = pd.array(pins, dtype="Int64")
+    b["pincode_group"] = b["pincode_from"].astype("string")
+    b["exact_pincode"] = b["pincode_from"].notna()
+    b["entity_type"] = b["company_name"].map(entity_type)
+    b["data_source"] = "Unverified"
+
+    # Same company listed twice = same cleaned name and same first mobile number.
+    # Keep the most complete row.
+    b["_key_mobile"] = b["mobile"].fillna("").str.split(",").str[0]
+    b["_filled"] = b.notna().sum(axis=1)
+    key = ["company_name", "_key_mobile"]
+    dup_mask = b.duplicated(key, keep=False)
+    kept = b.sort_values("_filled", ascending=False, kind="stable").drop_duplicates(key)
+    dups = b[dup_mask].copy()
+    dups["kept"] = dups.index.isin(kept.index)
+    dups = dups.sort_values(["company_name", "kept"], ascending=[True, False]).drop(columns=["_key_mobile", "_filled"])
+    dups["reason"] = "Same company name and mobile number"
+    b = kept.sort_index().drop(columns=["_key_mobile", "_filled"])
+
+    # Flag rows whose name is also in the Acumen list (kept as separate rows for verification).
+    acumen_ids = dict(zip(acumen["company_name"], acumen["id"]))
+    b["matches_acumen_id"] = b["company_name"].map(acumen_ids).astype("Int64")
+    print(f"B2B: {len(raw)} rows -> {len(b)} after removing {len(raw) - len(b)} duplicates; "
+          f"{b['matches_acumen_id'].notna().sum()} names also in Acumen; "
+          f"{b['pincode_from'].notna().sum()} with a pincode")
+    return b, dups
+
+
+COLS = ["id", "company_name", "data_source", "entity_type", "pincode_from", "pincode_to", "pincode_group",
+        "exact_pincode", *CONTACT_COLS, "matches_acumen_id", "also_listed_in", "original_name",
+        "pin_raw", "source_sheet"]
+
+
+def autosize(ws) -> None:
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    for col in ws.iter_cols(max_row=min(ws.max_row, 2000)):
+        width = max(len(str(c.value or "")) for c in col)
+        ws.column_dimensions[col[0].column_letter].width = min(width + 2, 50)
+
+
+def main(acumen_path: str, b2b_path: str) -> None:
+    acumen, acumen_dups = build_acumen(acumen_path)
+    acumen.insert(0, "id", range(1, len(acumen) + 1))
+    b2b, b2b_dups = build_b2b(b2b_path, acumen)
+    b2b = b2b.sort_values(["pincode_from", "company_name"], na_position="last")
+    b2b.insert(0, "id", range(len(acumen) + 1, len(acumen) + len(b2b) + 1))
+
+    clean = pd.concat([acumen, b2b], ignore_index=True).reindex(columns=COLS)
+    dups = pd.concat([acumen_dups, b2b_dups], ignore_index=True)
+    dups = dups[[c for c in ["data_source", *COLS, "kept", "reason"] if c in dups.columns]]
+
+    summary = (clean.assign(pincode_group=clean["pincode_group"].fillna("Not given"))
+               .groupby(["data_source", "pincode_group"], sort=False)
                .size().reset_index(name="companies"))
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -134,25 +252,20 @@ def main(path: str) -> None:
         dups.to_excel(xw, sheet_name="Duplicates Review", index=False)
         # Drop-down on data_source, extended past the data so rows added later get it too.
         ws = xw.sheets["Companies"]
-        col = ws.cell(row=1, column=cols.index("data_source") + 1).column_letter
+        col = ws.cell(row=1, column=COLS.index("data_source") + 1).column_letter
         dv = DataValidation(type="list", formula1='"Acumen,Unverified"', allow_blank=True,
                             showErrorMessage=True, errorTitle="Data source",
                             error="Choose Acumen or Unverified")
         ws.add_data_validation(dv)
         dv.add(f"{col}2:{col}{len(clean) + 20000}")
         for ws in xw.book.worksheets:
-            ws.freeze_panes = "A2"
-            ws.auto_filter.ref = ws.dimensions
-            for col in ws.columns:
-                width = max(len(str(c.value or "")) for c in col)
-                ws.column_dimensions[col[0].column_letter].width = min(width + 2, 60)
+            autosize(ws)
 
-    print(f"raw rows: {len(all_rows)}  clean rows: {len(clean)}  "
-          f"unique companies: {clean['company_name'].nunique()}  "
-          f"names in >1 row: {dups['company_name'].nunique()}")
-    print(clean["entity_type"].value_counts().to_string())
-    print(summary.to_string(index=False))
+    print(f"total: {len(clean)} rows")
+    print(clean.groupby(["data_source", "entity_type"]).size().to_string())
 
 
 if __name__ == "__main__":
-    main(sys.argv[1] if len(sys.argv) > 1 else str(ROOT / "data" / "raw" / "Pincode_Company.ods"))
+    args = sys.argv[1:]
+    main(args[0] if len(args) > 0 else str(ROOT / "data" / "raw" / "Pincode_Company.ods"),
+         args[1] if len(args) > 1 else str(ROOT / "data" / "raw" / "West_Bengal_B2B_File.xlsx"))

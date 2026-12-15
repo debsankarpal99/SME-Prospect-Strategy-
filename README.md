@@ -1,30 +1,38 @@
 # SME Prospect Strategy
 
-Prospect list of Kolkata companies with loans of ₹5 Cr – ₹50 Cr, grouped by pincode.
+Prospect list of West Bengal companies. Two sources, merged into one table:
+
+- **Acumen**: Kolkata companies with loans of ₹5 Cr – ₹50 Cr, grouped by pincode. Contact columns are blank, to be filled in later.
+- **Unverified**: the West Bengal B2B directory, with contact details, still to be verified.
 
 ## Data
 
 | File | What it is |
 |---|---|
-| `data/raw/Pincode_Company.ods` | Original workbook: one sheet per pincode or pincode range |
+| `data/raw/Pincode_Company.ods` | Acumen list as received: one sheet per pincode or pincode range |
+| `data/raw/West_Bengal_B2B_File.xlsx` | B2B directory as received |
 | `data/processed/companies_clean.xlsx` | Cleaned, merged list: sheets **Companies**, **Pincode Summary**, **Duplicates Review** |
 | `data/processed/companies_clean.csv` | Same Companies table as CSV |
-| `scripts/clean_companies.py` | Script that builds the processed files from the raw workbook |
+| `scripts/clean_companies.py` | Script that builds the processed files from both raw files |
 
 ### Columns (Companies)
 
 - `company_name`: cleaned name (upper case, spacing fixed, suffixes standardised: PVT LTD → PRIVATE LIMITED, LTD → LIMITED, LIMITED LIABILITY PARTNERSHIP → LLP, typos such as LIMTIED fixed)
 - `data_source`: **Acumen** for every company in this list. Drop-down in Excel: Acumen / Unverified (use Unverified for companies added from other sources)
 - `entity_type`: Private Limited / Public Limited / LLP / Other
-- `pincode_from`, `pincode_to`: full 6-digit pincodes. Short sheet names were expanded (`21-29` → 700021–700029)
+- `pincode_from`, `pincode_to`: full 6-digit pincodes. Acumen: short sheet names expanded (`21-29` → 700021–700029). B2B: from the Pin column (spaces removed), else found in the address; blank if neither has one
 - `pincode_group`: readable pincode or range
 - `exact_pincode`: TRUE when the sheet held a single pincode; FALSE when the company is only known to be somewhere in the range
+- `contact_person`, `address`, `city`, `state`, `landline`, `mobile`, `email`, `website`, `business_details`: from the B2B file; blank for Acumen. Phone numbers are digits only, +91 dropped from mobiles, several numbers separated by commas
+- `matches_acumen_id`: for a B2B row whose company name is also in the Acumen list, the `id` of that Acumen row
 - `also_listed_in`: other pincode groups where the same company was also listed. Duplicates are merged into one row, kept at the exact pincode where there is one, otherwise at the first sheet it appears in. **Duplicates Review** shows which row was kept
-- `original_name`, `source_sheet`: as in the raw file, for traceability
+- `original_name`, `pin_raw`, `source_sheet`: as in the raw files, for traceability (`source_sheet` gives the B2B file's S.no)
+
+B2B rows with the same company name and the same mobile number were merged, keeping the most complete row; they are listed in **Duplicates Review**.
 
 ### Rebuild
 
 ```bash
 soffice --headless --convert-to xlsx --outdir /tmp data/raw/Pincode_Company.ods
-python3 scripts/clean_companies.py /tmp/Pincode_Company.xlsx
+python3 scripts/clean_companies.py /tmp/Pincode_Company.xlsx data/raw/West_Bengal_B2B_File.xlsx
 ```
