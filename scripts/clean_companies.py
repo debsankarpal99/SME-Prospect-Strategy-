@@ -4,6 +4,10 @@ Each sheet name is a Kolkata pincode or range. Short forms such as "13-15" mean
 700013-700015 (every pincode starts with 7000..). Companies in a range sheet are
 tagged with the full range, since the sheet does not say which exact pincode.
 
+All companies in this workbook are tagged data_source = "Acumen". The Excel
+file has a drop-down on that column (Acumen / Unverified) for companies added
+later from other sources.
+
 Usage: python3 scripts/clean_companies.py <input.xlsx or .ods>
 (.ods needs odfpy; or convert first: soffice --headless --convert-to xlsx file.ods)
 """
@@ -12,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pandas as pd
+from openpyxl.worksheet.datavalidation import DataValidation
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_DIR = ROOT / "data" / "processed"
@@ -113,7 +118,8 @@ def main(path: str) -> None:
     dups["kept"] = dups.index.isin(clean.index)
     clean = clean.sort_values(["pincode_from", "company_name"]).reset_index(drop=True)
     clean.insert(0, "id", range(1, len(clean) + 1))
-    cols = ["id", "company_name", "entity_type", "pincode_from", "pincode_to", "pincode_group",
+    clean["data_source"] = "Acumen"
+    cols = ["id", "company_name", "data_source", "entity_type", "pincode_from", "pincode_to", "pincode_group",
             "exact_pincode", "also_listed_in", "original_name", "source_sheet"]
     clean = clean[cols]
 
@@ -126,6 +132,14 @@ def main(path: str) -> None:
         clean.to_excel(xw, sheet_name="Companies", index=False)
         summary.to_excel(xw, sheet_name="Pincode Summary", index=False)
         dups.to_excel(xw, sheet_name="Duplicates Review", index=False)
+        # Drop-down on data_source, extended past the data so rows added later get it too.
+        ws = xw.sheets["Companies"]
+        col = ws.cell(row=1, column=cols.index("data_source") + 1).column_letter
+        dv = DataValidation(type="list", formula1='"Acumen,Unverified"', allow_blank=True,
+                            showErrorMessage=True, errorTitle="Data source",
+                            error="Choose Acumen or Unverified")
+        ws.add_data_validation(dv)
+        dv.add(f"{col}2:{col}{len(clean) + 20000}")
         for ws in xw.book.worksheets:
             ws.freeze_panes = "A2"
             ws.auto_filter.ref = ws.dimensions

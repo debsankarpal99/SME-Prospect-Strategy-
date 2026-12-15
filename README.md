@@ -14,6 +14,7 @@ Prospect list of Kolkata companies with loans of ₹5 Cr – ₹50 Cr, grouped b
 ### Columns (Companies)
 
 - `company_name`: cleaned name (upper case, spacing fixed, suffixes standardised: PVT LTD → PRIVATE LIMITED, LTD → LIMITED, LIMITED LIABILITY PARTNERSHIP → LLP, typos such as LIMTIED fixed)
+- `data_source`: **Acumen** for every company in this list. Drop-down in Excel: Acumen / Unverified (use Unverified for companies added from other sources)
 - `entity_type`: Private Limited / Public Limited / LLP / Other
 - `pincode_from`, `pincode_to`: full 6-digit pincodes. Short sheet names were expanded (`21-29` → 700021–700029)
 - `pincode_group`: readable pincode or range
